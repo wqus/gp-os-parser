@@ -94,6 +94,71 @@ async def test_410_is_confirmed_removal(tmp_path, record):
     assert report["sites"]["intermark"]["removed"] == [record.key]
 
 
+@pytest.mark.parametrize("failure", ["missing", "invalid_html", "unavailable"])
+async def test_discovery_advances_after_unsuitable_candidate_and_restart(tmp_path, record, failure):
+    store = Store(tmp_path)
+    store.seed({record.key: record})
+    urls = [f"https://intermark.ru/objects/test-{number}" for number in (101, 102)]
+    calls = []
+
+    class Client(FixtureClient):
+        async def fetch(self, source, url, *, listing=True):
+            if not listing and source == "intermark":
+                return httpx.Response(
+                    200,
+                    text="".join(f'<a href="{item}">Listing</a>' for item in urls),
+                    request=httpx.Request("GET", url),
+                )
+            if url in urls:
+                calls.append(url)
+                if url == urls[0]:
+                    if failure == "unavailable":
+                        raise httpx.ConnectError("Temporary failure")
+                    return httpx.Response(
+                        404 if failure == "missing" else 200,
+                        text="<html>No listing data</html>",
+                        request=httpx.Request("GET", url),
+                    )
+                return httpx.Response(
+                    200,
+                    text=listing_html(102, address="Москва, Новая улица, 102"),
+                    request=httpx.Request("GET", url),
+                )
+            return await super().fetch(source, url, listing=listing)
+
+    first = await Collector(store, Client(record), max_candidates=1).run()
+    assert not first["sites"]["intermark"]["new"]
+    second = await Collector(Store(tmp_path), Client(record), max_candidates=1).run()
+    assert calls == urls
+    assert second["sites"]["intermark"]["new"] == ["intermark:102"]
+
+
+@pytest.mark.parametrize("status", [404, 410, 200])
+async def test_removed_listing_successful_recheck_updates_timestamp(tmp_path, record, status):
+    record.status = "removed"
+    record.last_successful_check_at = datetime(2020, 1, 1, tzinfo=UTC)
+    store = Store(tmp_path)
+    store.seed({record.key: record})
+
+    class Client(FixtureClient):
+        async def fetch(self, source, url, *, listing=True):
+            if listing and status == 200:
+                return httpx.Response(
+                    200,
+                    text="<html><p>Объект снят с публикации</p></html>",
+                    request=httpx.Request("GET", url),
+                )
+            return await super().fetch(source, url, listing=listing)
+
+    report = await Collector(store, Client(record, status=status, discovery=False)).run()
+    current = store.records()[record.key]
+    assert current.status == "removed"
+    assert current.last_successful_check_at > record.last_successful_check_at
+    assert current.price_rub == record.price_rub
+    assert not report["sites"]["intermark"]["removed"]
+    assert not report["sites"]["intermark"]["errors"]
+
+
 async def test_redirect_to_untrusted_host_is_rejected_before_request():
     calls = []
 

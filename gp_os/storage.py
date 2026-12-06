@@ -45,6 +45,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS mutex (
                     id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, expires REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS discovery_attempts (
+                    url TEXT PRIMARY KEY, attempted_at REAL NOT NULL
+                );
             """)
 
     @contextmanager
@@ -108,6 +111,19 @@ class Store:
     def quota_used(self, day: str) -> bool:
         with self.connect() as db:
             return db.execute("SELECT 1 FROM additions WHERE day=?", (day,)).fetchone() is not None
+
+    def order_candidates(self, urls: list[str]) -> list[str]:
+        with self.connect() as db:
+            attempts = dict(db.execute("SELECT url,attempted_at FROM discovery_attempts"))
+        return sorted(urls, key=lambda url: attempts.get(url, 0))
+
+    def mark_candidate_attempt(self, url: str) -> None:
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO discovery_attempts(url,attempted_at) VALUES (?,?) "
+                "ON CONFLICT(url) DO UPDATE SET attempted_at=excluded.attempted_at",
+                (url, time.time()),
+            )
 
     def missing(self, key: str) -> int:
         with self.connect() as db:

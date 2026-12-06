@@ -1,4 +1,5 @@
 .git
+.github
 .venv
 .research
 .env
@@ -9,3 +10,5 @@ reports
 .pytest_cache
 .ruff_cache
 *.egg-info
+dist
+build

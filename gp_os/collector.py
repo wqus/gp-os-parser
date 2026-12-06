@@ -82,16 +82,20 @@ class Collector:
                     response = await self.client.fetch(previous.source, previous.url)
                     if response.status_code in (404, 410):
                         count = self.store.missing(key)
-                        if response.status_code == 410 or count >= 2:
+                        if (
+                            response.status_code == 410
+                            or previous.status == "removed"
+                            or count >= 2
+                        ):
                             if previous.status != "removed":
                                 previous.status = "removed"
-                                previous.last_successful_check_at = datetime.now(UTC)
                                 previous.warnings.append(
                                     f"Снятие подтверждено: HTTP {response.status_code}; "
                                     f"проверок отсутствия: {count}."
                                 )
-                                self.store.save(previous)
                                 stats["removed"].append(key)
+                            previous.last_successful_check_at = datetime.now(UTC)
+                            self.store.save(previous)
                         else:
                             stats["errors"].append(
                                 {
@@ -119,9 +123,9 @@ class Collector:
                     if removed:
                         if previous.status != "removed":
                             previous.status = "removed"
-                            previous.last_successful_check_at = datetime.now(UTC)
-                            self.store.save(previous)
                             stats["removed"].append(key)
+                        previous.last_successful_check_at = datetime.now(UTC)
+                        self.store.save(previous)
                         stats["checked"] += 1
                         continue
                     current = PARSERS[previous.source](previous.url, response.text)
@@ -180,7 +184,9 @@ class Collector:
                 stats["discovered"] = len(candidates)
                 if self.store.quota_used(day):
                     continue
-                for url in candidates[: self.max_candidates]:
+                for url in self.store.order_candidates(candidates)[: self.max_candidates]:
+                    self.store.renew(owner)
+                    self.store.mark_candidate_attempt(url)
                     try:
                         response = await self.client.fetch(source, url)
                         if response.status_code in (404, 410):
